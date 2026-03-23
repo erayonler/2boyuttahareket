@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════
 // STATE
 // ═══════════════════════════════════════════
-const SCALE = 0.055;
+const SCALE = 0.075;
 
 const S = {
   mode:    'projectile', // 'accel' | 'projectile'
@@ -70,8 +70,8 @@ function r2(n) { return Math.round(n * 100) / 100; }
 function makeArrow(vec3, color) {
   const len = vec3.length();
   if (len < 0.002) return null;
-  const hl = Math.min(len * 0.22, 0.065);
-  const hw = hl * 0.52;
+  const hl = Math.min(len * 0.22, 0.080);
+  const hw = hl * 0.58;
   return new THREE.ArrowHelper(vec3.clone().normalize(), new THREE.Vector3(), len, color, hl, hw);
 }
 
@@ -141,12 +141,12 @@ AFRAME.registerComponent('motion-display', {
   put: function (o) { if (o) { this.root.add(o); this.pool.push(o); } return o; },
 
   drawGrid: function () {
-    // Horizontal ground grid
-    const gg = new THREE.GridHelper(0.72, 8, 0x1a2535, 0x111820);
+    // Horizontal ground grid — brighter so it's visible over dark marker
+    const gg = new THREE.GridHelper(0.80, 8, 0x3a6090, 0x1e3a55);
     gg.position.y = 0.001;
     this.put(gg);
-    // Vertical back grid (XY plane, trajectory lives here)
-    const gv = new THREE.GridHelper(0.72, 8, 0x2a3850, 0x1a2535);
+    // Vertical back grid (XY plane, trajectory plane) — subtle but visible
+    const gv = new THREE.GridHelper(0.80, 8, 0x2a5070, 0x162c3e);
     gv.rotation.x = Math.PI / 2;
     gv.position.z = 0;
     this.put(gv);
@@ -160,11 +160,11 @@ AFRAME.registerComponent('motion-display', {
       return new THREE.Line(g, m);
     };
     // x axis (horizontal right)
-    this.put(line(new THREE.Vector3(-L, 0, 0), new THREE.Vector3(L, 0, 0), 0xff5555));
-    this.put(makeLabel('x', new THREE.Vector3(L + 0.05, 0.02, 0), '#ff7777', 0.052));
+    this.put(line(new THREE.Vector3(-L, 0, 0), new THREE.Vector3(L, 0, 0), 0xff6666));
+    this.put(makeLabel('x', new THREE.Vector3(L + 0.06, 0.02, 0), '#ff8888', 0.058));
     // y axis (vertical up)
-    this.put(line(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, L, 0), 0x55cc55));
-    this.put(makeLabel('y', new THREE.Vector3(0.04, L + 0.05, 0), '#77dd77', 0.052));
+    this.put(line(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, L, 0), 0x55ee55));
+    this.put(makeLabel('y', new THREE.Vector3(0.05, L + 0.06, 0), '#88ff88', 0.058));
     // origin dot
     const og = new THREE.SphereGeometry(0.007, 8, 6);
     const om = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -205,15 +205,15 @@ AFRAME.registerComponent('motion-display', {
     const arPos = mathToAR(p.x, p.y);
 
     // Ball
-    const geo = new THREE.SphereGeometry(0.020, 16, 12);
+    const geo = new THREE.SphereGeometry(0.026, 16, 12);
     const mat = new THREE.MeshPhongMaterial({ color: 0x44aaff, emissive: 0x1133aa, shininess: 80 });
     const ball = new THREE.Mesh(geo, mat);
     ball.position.copy(arPos);
     this.put(ball);
 
     // Glow halo
-    const rg = new THREE.RingGeometry(0.022, 0.030, 24);
-    const rm = new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.45, side: THREE.DoubleSide });
+    const rg = new THREE.RingGeometry(0.029, 0.040, 24);
+    const rm = new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
     const ring = new THREE.Mesh(rg, rm);
     ring.position.copy(arPos);
     this.put(ring);
@@ -470,9 +470,11 @@ document.addEventListener('DOMContentLoaded', () => {
 </script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#fff;touch-action:none}
+body{background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#fff;touch-action:none;width:100vw;height:100vh}
 .a-enter-vr,.a-enter-vr-button{display:none!important}
 canvas{display:block}
+a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;}
+.a-canvas{width:100vw!important;height:100vh!important;}
 
 /* ── Hint ── */
 #hint{
