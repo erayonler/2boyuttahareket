@@ -1,480 +1,491 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<title>AR Hareket Simülatörü</title>
+<title>AR Vector Explorer</title>
 <script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/AR-js-org/AR.js@3.4.5/aframe/build/aframe-ar.js"></script>
 <script>
 // ═══════════════════════════════════════════
 // STATE
 // ═══════════════════════════════════════════
-const SCALE = 0.075;
+// NOTE: This entire script block MUST be in <head>, before <a-scene> is parsed,
+// so that AFRAME.registerComponent is called before A-Frame processes the scene.
+
+const SCALE = 0.07;
 
 const S = {
-  mode:    'projectile', // 'accel' | 'projectile'
-  // sabit ivmeli params
-  v0x: 2, v0y: 4,
-  ax:  0, ay: -5,
-  // eğik atış params
-  v0: 5, theta: 45, g: 9.8,
-  // shared
-  t: 0,
+  mode:   '2d',
+  coords: 'cart',
+  op:     'A',
+  vA: { x:3, y:2, z:0.0 },
+  vB: { x:-1, y:3, z:0.0 },
+  touchVec: 'A',
   markerVisible: false
 };
 
+const POL = { A:{r:0,t:0,p:0}, B:{r:0,t:0,p:0} };
+
 // ═══════════════════════════════════════════
-// PHYSICS
+// MATH UTILS
 // ═══════════════════════════════════════════
-function getP() {
-  if (S.mode === 'projectile') {
-    const th = S.theta * Math.PI / 180;
-    return { v0x: S.v0 * Math.cos(th), v0y: S.v0 * Math.sin(th), ax: 0, ay: -S.g };
-  }
-  return { v0x: S.v0x, v0y: S.v0y, ax: S.ax, ay: S.ay };
+function mathToAR(x,y,z=0){
+  return new THREE.Vector3(x*SCALE, z*SCALE, -y*SCALE);
+}
+function mag(v){ return Math.sqrt(v.x*v.x+v.y*v.y+v.z*v.z); }
+function vadd(a,b){ return {x:a.x+b.x,y:a.y+b.y,z:a.z+b.z}; }
+function vsub(a,b){ return {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z}; }
+function r2(n){ return Math.round(n*100)/100; }
+function clamp(v,lo,hi){ return Math.max(lo,Math.min(hi,v)); }
+
+function c2p2(x,y){
+  const r=Math.sqrt(x*x+y*y);
+  let t=Math.atan2(y,x)*180/Math.PI;
+  if(t<0)t+=360;
+  return{r,t};
+}
+function p2c2(r,t){ const a=t*Math.PI/180; return{x:r*Math.cos(a),y:r*Math.sin(a),z:0}; }
+
+function c2s(x,y,z){
+  const r=Math.sqrt(x*x+y*y+z*z);
+  if(r<1e-5)return{r:0,t:90,p:0};
+  let t=Math.acos(clamp(z/r,-1,1))*180/Math.PI;
+  let p=Math.atan2(y,x)*180/Math.PI;
+  if(p<0)p+=360;
+  return{r,t,p};
+}
+function s2c(r,t,p){
+  const tr=t*Math.PI/180, pr=p*Math.PI/180;
+  return{x:r*Math.sin(tr)*Math.cos(pr),y:r*Math.sin(tr)*Math.sin(pr),z:r*Math.cos(tr)};
 }
 
-function pos(t) {
-  const p = getP();
-  return { x: p.v0x*t + 0.5*p.ax*t*t, y: p.v0y*t + 0.5*p.ay*t*t };
-}
-
-function vel(t) {
-  const p = getP();
-  return { x: p.v0x + p.ax*t, y: p.v0y + p.ay*t };
-}
-
-function flightTime() {
-  const p = getP();
-  if (Math.abs(p.ay) < 0.001) return 4;
-  const tf = -2 * p.v0y / p.ay;
-  return tf > 0.05 ? tf : 4;
-}
-
-function tMax() {
-  if (S.mode === 'projectile') return Math.max(flightTime(), 0.5);
-  // accel mode: find when trajectory leaves visible area or after 3s
-  return 3;
+function syncPol(V){
+  const v=V==='A'?S.vA:S.vB;
+  if(S.mode==='2d'){const p=c2p2(v.x,v.y);POL[V]={r:p.r,t:p.t,p:0};}
+  else{const p=c2s(v.x,v.y,v.z);POL[V]={r:p.r,t:p.t,p:p.p};}
 }
 
 // ═══════════════════════════════════════════
 // THREE.JS HELPERS
 // ═══════════════════════════════════════════
-function mathToAR(mx, my) {
-  return new THREE.Vector3(mx * SCALE, my * SCALE, 0);
-}
-
-function r2(n) { return Math.round(n * 100) / 100; }
-
-function makeArrow(vec3, color) {
-  const len = vec3.length();
-  if (len < 0.002) return null;
-  const hl = Math.min(len * 0.22, 0.080);
-  const hw = hl * 0.58;
+function makeArrow(vec3, color){
+  const len=vec3.length();
+  if(len<0.002)return null;
+  const hl=Math.min(len*0.22,0.065);
+  const hw=hl*0.52;
   return new THREE.ArrowHelper(vec3.clone().normalize(), new THREE.Vector3(), len, color, hl, hw);
 }
 
-function makeLabel(text, pos3, color, sz = 0.06) {
-  const cv = document.createElement('canvas');
-  cv.width = 256; cv.height = 80;
-  const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, 256, 80);
-  ctx.font = 'bold 36px Arial';
-  ctx.fillStyle = color;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(text, 128, 40);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false
+function makeLabel(text, pos, color, sz=0.06){
+  const cv=document.createElement('canvas');
+  cv.width=160; cv.height=80;
+  const ctx=cv.getContext('2d');
+  ctx.clearRect(0,0,160,80);
+  ctx.font='bold 46px Arial';
+  ctx.fillStyle=color;
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText(text,80,40);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({
+    map:new THREE.CanvasTexture(cv), transparent:true, depthTest:false
   }));
-  sp.position.copy(pos3);
-  sp.scale.set(sz * 3.2, sz, 1);
+  sp.position.copy(pos);
+  sp.scale.set(sz*2,sz,1);
   return sp;
 }
 
-function disposeFull(obj) {
-  if (!obj) return;
-  if (obj.children && obj.children.length) { [...obj.children].forEach(disposeFull); }
-  if (obj.geometry) obj.geometry.dispose();
-  if (obj.material) {
-    if (obj.material.map) obj.material.map.dispose();
+function disposeFull(obj){
+  if(!obj)return;
+  if(obj.children&&obj.children.length){[...obj.children].forEach(disposeFull);}
+  if(obj.geometry)obj.geometry.dispose();
+  if(obj.material){
+    if(obj.material.map)obj.material.map.dispose();
     obj.material.dispose();
   }
 }
 
 // ═══════════════════════════════════════════
-// A-FRAME COMPONENT
+// A-FRAME COMPONENT  ← must register before <a-scene> is parsed
 // ═══════════════════════════════════════════
-AFRAME.registerComponent('motion-display', {
-  init: function () {
-    this.root = this.el.object3D;
-    this.pool = [];
-    window._MD = this;
+AFRAME.registerComponent('vector-display',{
+  init:function(){
+    this.root=this.el.object3D;
+    this.pool=[];
+    window._VD=this;
 
-    const marker = this.el.parentElement;
-    marker.addEventListener('markerFound', () => {
-      S.markerVisible = true;
-      document.getElementById('hint').classList.add('found');
-      document.getElementById('hint-txt').textContent = 'Marker algılandı!';
+    const marker=this.el.parentElement;
+    marker.addEventListener('markerFound',()=>{
+      S.markerVisible=true;
+      const h=document.getElementById('hint');
+      h.classList.add('found');
+      document.getElementById('hint-txt').textContent='Marker detected!';
     });
-    marker.addEventListener('markerLost', () => {
-      S.markerVisible = false;
-      document.getElementById('hint').classList.remove('found');
-      document.getElementById('hint-txt').textContent = "Kamerayı Hiro marker'a yöneltin";
+    marker.addEventListener('markerLost',()=>{
+      S.markerVisible=false;
+      const h=document.getElementById('hint');
+      h.classList.remove('found');
+      document.getElementById('hint-txt').textContent='Point camera at Hiro marker';
     });
 
-    // add ambient + directional light for phong material
-    const amb = new THREE.AmbientLight(0xffffff, 0.6);
-    this.root.add(amb);
-    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
-    dir.position.set(1, 2, 1);
-    this.root.add(dir);
-
-    setTimeout(() => this.redraw(), 500);
+    setTimeout(()=>this.redraw(),500);
   },
 
-  clear: function () {
-    this.pool.forEach(o => { this.root.remove(o); disposeFull(o); });
-    this.pool = [];
+  clear:function(){
+    this.pool.forEach(o=>{this.root.remove(o);disposeFull(o);});
+    this.pool=[];
   },
 
-  put: function (o) { if (o) { this.root.add(o); this.pool.push(o); } return o; },
+  put:function(o){if(o){this.root.add(o);this.pool.push(o);}return o;},
 
-  drawGrid: function () {
-    // Horizontal ground grid — brighter so it's visible over dark marker
-    const gg = new THREE.GridHelper(0.80, 8, 0x3a6090, 0x1e3a55);
-    gg.position.y = 0.001;
-    this.put(gg);
-    // Vertical back grid (XY plane, trajectory plane) — subtle but visible
-    const gv = new THREE.GridHelper(0.80, 8, 0x2a5070, 0x162c3e);
-    gv.rotation.x = Math.PI / 2;
-    gv.position.z = 0;
-    this.put(gv);
+  drawGrid:function(){
+    const gc=new THREE.GridHelper(0.72,8,0x2a3850,0x1a2535);
+    gc.position.y=0.001;
+    this.put(gc);
+    if(S.mode==='3d'){
+      const gv=new THREE.GridHelper(0.72,8,0x253825,0x182518);
+      gv.rotation.z=Math.PI/2;
+      this.put(gv);
+    }
   },
 
-  drawAxes: function () {
-    const L = 0.38;
-    const line = (p1, p2, col) => {
-      const g = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-      const m = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.7 });
-      return new THREE.Line(g, m);
+  drawAxes:function(){
+    const L=0.40;
+    const line=(p1,p2,col)=>{
+      const g=new THREE.BufferGeometry().setFromPoints([p1,p2]);
+      const m=new THREE.LineBasicMaterial({color:col,transparent:true,opacity:.65});
+      return new THREE.Line(g,m);
     };
-    // x axis (horizontal right)
-    this.put(line(new THREE.Vector3(-L, 0, 0), new THREE.Vector3(L, 0, 0), 0xff6666));
-    this.put(makeLabel('x', new THREE.Vector3(L + 0.06, 0.02, 0), '#ff8888', 0.058));
-    // y axis (vertical up)
-    this.put(line(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, L, 0), 0x55ee55));
-    this.put(makeLabel('y', new THREE.Vector3(0.05, L + 0.06, 0), '#88ff88', 0.058));
-    // origin dot
-    const og = new THREE.SphereGeometry(0.007, 8, 6);
-    const om = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.put(new THREE.Mesh(og, om));
-  },
-
-  drawTrajectory: function () {
-    const tm  = tMax();
-    const N   = 80;
-    const allPts  = [];
-    const pastPts = [];
-
-    for (let i = 0; i <= N; i++) {
-      const t = (i / N) * tm;
-      const p = pos(t);
-      if (S.mode === 'projectile' && p.y < -0.02) break;
-      const ar = mathToAR(p.x, p.y);
-      allPts.push(ar.clone());
-      if (t <= S.t + 0.001) pastPts.push(ar.clone());
-    }
-
-    if (allPts.length >= 2) {
-      const g = new THREE.BufferGeometry().setFromPoints(allPts);
-      const m = new THREE.LineBasicMaterial({ color: 0x3355aa, transparent: true, opacity: 0.45 });
-      this.put(new THREE.Line(g, m));
-    }
-    if (pastPts.length >= 2) {
-      const g = new THREE.BufferGeometry().setFromPoints(pastPts);
-      const m = new THREE.LineBasicMaterial({ color: 0x66aaff, transparent: true, opacity: 0.95 });
-      this.put(new THREE.Line(g, m));
+    this.put(line(new THREE.Vector3(-L,.002,0),new THREE.Vector3(L,.002,0),0xff5555));
+    this.put(makeLabel('x',new THREE.Vector3(L+.05,.018,0),'#ff7777',.052));
+    this.put(line(new THREE.Vector3(0,.002,L),new THREE.Vector3(0,.002,-L),0x55cc55));
+    this.put(makeLabel('y',new THREE.Vector3(0,.018,-L-.05),'#77dd77',.052));
+    if(S.mode==='3d'){
+      this.put(line(new THREE.Vector3(0,0,0),new THREE.Vector3(0,L,0),0x4477ff));
+      this.put(makeLabel('z',new THREE.Vector3(.04,L+.05,0),'#8899ff',.052));
     }
   },
 
-  drawBall: function () {
-    const p   = pos(S.t);
-    const v   = vel(S.t);
-    const par = getP();
-    const arPos = mathToAR(p.x, p.y);
+  dash:function(a,b,col,op=.4){
+    const pts=[]; const N=14;
+    for(let i=0;i<N;i++){
+      pts.push(a.clone().lerp(b,i/N));
+      pts.push(a.clone().lerp(b,(i+.75)/N));
+    }
+    const g=new THREE.BufferGeometry().setFromPoints(pts);
+    const m=new THREE.LineBasicMaterial({color:col,transparent:true,opacity:op});
+    this.put(new THREE.LineSegments(g,m));
+  },
 
-    // Ball
-    const geo = new THREE.SphereGeometry(0.026, 16, 12);
-    const mat = new THREE.MeshPhongMaterial({ color: 0x44aaff, emissive: 0x1133aa, shininess: 80 });
-    const ball = new THREE.Mesh(geo, mat);
-    ball.position.copy(arPos);
-    this.put(ball);
+  drawVectors:function(){
+    const {vA,vB,mode,op}=S;
+    const z3=v=>mode==='3d'?v.z:0;
+    const O=new THREE.Vector3();
 
-    // Glow halo
-    const rg = new THREE.RingGeometry(0.029, 0.040, 24);
-    const rm = new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.55, side: THREE.DoubleSide });
-    const ring = new THREE.Mesh(rg, rm);
-    ring.position.copy(arPos);
-    this.put(ring);
+    const arA=mathToAR(vA.x,vA.y,z3(vA));
+    const arB=mathToAR(vB.x,vB.y,z3(vB));
 
-    // Velocity arrow at ball
-    const vAR = new THREE.Vector3(v.x * SCALE, v.y * SCALE, 0);
-    const arrV = makeArrow(vAR, 0xff6633);
-    if (arrV) {
-      arrV.position.copy(arPos);
-      this.put(arrV);
-      this.put(makeLabel('v\u20D7', arPos.clone().add(vAR.clone().multiplyScalar(1.25)), '#ff9966', 0.052));
+    const showA=op==='A'||op==='both'||op==='add'||op==='sub';
+    const showB=op==='B'||op==='both'||op==='add'||op==='sub';
+
+    if(showA){
+      const arr=makeArrow(arA,0x3399ff);
+      this.put(arr);
+      if(arr) this.put(makeLabel('A',arA.clone().multiplyScalar(1.15),'#66aaff'));
+    }
+    if(showB){
+      const arr=makeArrow(arB,0xff6633);
+      this.put(arr);
+      if(arr) this.put(makeLabel('B',arB.clone().multiplyScalar(1.15),'#ff9966'));
     }
 
-    // vx component (dashed)
-    const vxAR = new THREE.Vector3(v.x * SCALE, 0, 0);
-    if (Math.abs(vxAR.x) > 0.003) {
-      const tip = arPos.clone().add(vxAR);
-      const pts = []; const ND = 10;
-      for (let i = 0; i < ND; i++) {
-        pts.push(arPos.clone().lerp(tip, i / ND));
-        pts.push(arPos.clone().lerp(tip, (i + 0.6) / ND));
-      }
-      const dg = new THREE.BufferGeometry().setFromPoints(pts);
-      const dm = new THREE.LineBasicMaterial({ color: 0xff8866, transparent: true, opacity: 0.5 });
-      this.put(new THREE.LineSegments(dg, dm));
-      this.put(makeLabel('vₓ', tip.clone().add(new THREE.Vector3(0, 0.03, 0)), '#ff8866', 0.042));
-    }
+    if(op==='add'){
+      const rv=vadd(vA,vB);
+      const arR=mathToAR(rv.x,rv.y,z3(rv));
+      const arrBt=makeArrow(arB,0xff8844);
+      if(arrBt){ arrBt.position.copy(arA); this.put(arrBt); }
+      const arrR=makeArrow(arR,0x33ee88);
+      this.put(arrR);
+      if(arrR) this.put(makeLabel('R=A+B',arR.clone().multiplyScalar(1.14),'#66ffaa',.08));
+      this.dash(O,arB,0xff6633,.28);
+      this.dash(arB,arR,0x3399ff,.28);
 
-    // vy component (dashed)
-    const vyAR = new THREE.Vector3(0, v.y * SCALE, 0);
-    if (Math.abs(vyAR.y) > 0.003) {
-      const tipY = arPos.clone().add(vyAR);
-      const pts2 = []; const ND2 = 10;
-      for (let i = 0; i < ND2; i++) {
-        pts2.push(arPos.clone().lerp(tipY, i / ND2));
-        pts2.push(arPos.clone().lerp(tipY, (i + 0.6) / ND2));
-      }
-      const dg2 = new THREE.BufferGeometry().setFromPoints(pts2);
-      const dm2 = new THREE.LineBasicMaterial({ color: 0x88ddff, transparent: true, opacity: 0.5 });
-      this.put(new THREE.LineSegments(dg2, dm2));
-      this.put(makeLabel('vᵧ', tipY.clone().add(new THREE.Vector3(0.04, 0, 0)), '#88ddff', 0.042));
-    }
-
-    // Initial velocity arrow at origin (shown faintly when t > 0)
-    const v0AR = new THREE.Vector3(par.v0x * SCALE, par.v0y * SCALE, 0);
-    const arr0 = makeArrow(v0AR, 0xffcc22);
-    if (arr0) {
-      if (S.t > 0.05) {
-        arr0.line.material.opacity = 0.25;
-        arr0.cone.material.opacity = 0.25;
-        arr0.line.material.transparent = true;
-        arr0.cone.material.transparent = true;
-      }
-      this.put(arr0);
-      if (S.t < 0.05) {
-        this.put(makeLabel('v\u20D7\u2080', v0AR.clone().multiplyScalar(1.2), '#ffdd66', 0.052));
+    } else if(op==='sub'){
+      const rv=vsub(vA,vB);
+      const arR=mathToAR(rv.x,rv.y,z3(rv));
+      const arrR=makeArrow(arR,0x33ee88);
+      this.put(arrR);
+      if(arrR) this.put(makeLabel('R=A\u2212B',arR.clone().multiplyScalar(1.14),'#66ffaa',.09));
+      this.dash(arR,arA,0xff6633,.45);
+      const arNB=mathToAR(-vB.x,-vB.y,-z3(vB));
+      const arrNB=makeArrow(arNB,0xff4411);
+      if(arrNB){
+        arrNB.line.material.opacity=.35;
+        arrNB.cone.material.opacity=.35;
+        arrNB.line.material.transparent=true;
+        arrNB.cone.material.transparent=true;
+        this.put(arrNB);
+        this.put(makeLabel('-B',arNB.clone().multiplyScalar(1.15),'#ff7755',.055));
       }
     }
   },
 
-  drawKeyPoints: function () {
-    if (S.mode === 'projectile') {
-      const par = getP();
-
-      // Max height point
-      if (Math.abs(par.ay) > 0.001) {
-        const tH = -par.v0y / par.ay;
-        if (tH > 0) {
-          const pH = pos(tH);
-          const arH = mathToAR(pH.x, pH.y);
-
-          const gH = new THREE.SphereGeometry(0.011, 8, 6);
-          const mH = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
-          const msh = new THREE.Mesh(gH, mH);
-          msh.position.copy(arH);
-          this.put(msh);
-          this.put(makeLabel('H', arH.clone().add(new THREE.Vector3(0.05, 0.03, 0)), '#ffdd44', 0.048));
-
-          // Dashed vertical from H to ground
-          const bot = mathToAR(pH.x, 0);
-          const pts = []; const N = 12;
-          for (let i = 0; i < N; i++) {
-            pts.push(arH.clone().lerp(bot, i / N));
-            pts.push(arH.clone().lerp(bot, (i + 0.6) / N));
-          }
-          const dg = new THREE.BufferGeometry().setFromPoints(pts);
-          const dm = new THREE.LineBasicMaterial({ color: 0xffcc00, transparent: true, opacity: 0.35 });
-          this.put(new THREE.LineSegments(dg, dm));
-        }
-      }
-
-      // Landing point
-      const tf = flightTime();
-      const pf = pos(tf);
-      const arF = mathToAR(pf.x, 0);
-      const gF = new THREE.SphereGeometry(0.011, 8, 6);
-      const mF = new THREE.MeshBasicMaterial({ color: 0xff4444 });
-      const mshF = new THREE.Mesh(gF, mF);
-      mshF.position.copy(arF);
-      this.put(mshF);
-      this.put(makeLabel('R', arF.clone().add(new THREE.Vector3(0, -0.04, 0)), '#ff7766', 0.048));
-
-      // Range arrow on ground
-      const rangeEnd = mathToAR(pf.x, 0.002);
-      const rangeVec = rangeEnd.clone();
-      const arrR = makeArrow(rangeVec, 0xff4444);
-      if (arrR) {
-        arrR.line.material.opacity = 0.3;
-        arrR.cone.material.opacity = 0.3;
-        arrR.line.material.transparent = true;
-        arrR.cone.material.transparent = true;
-        this.put(arrR);
-      }
-
-    } else {
-      // accel mode: mark acceleration vector
-      const par = getP();
-      const aAR = new THREE.Vector3(par.ax * SCALE * 1.5, par.ay * SCALE * 1.5, 0);
-      if (aAR.length() > 0.003) {
-        const arrA = makeArrow(aAR, 0xcc44ff);
-        if (arrA) {
-          this.put(arrA);
-          this.put(makeLabel('a\u20D7', aAR.clone().multiplyScalar(1.2), '#dd88ff', 0.052));
-        }
-      }
-    }
-  },
-
-  redraw: function () {
+  redraw:function(){
     this.clear();
     this.drawGrid();
     this.drawAxes();
-    this.drawTrajectory();
-    this.drawKeyPoints();
-    this.drawBall();
+    this.drawVectors();
   }
 });
 
 // ═══════════════════════════════════════════
-// UI LOGIC
+// UI FUNCTIONS (called from HTML onclick / DOMContentLoaded)
 // ═══════════════════════════════════════════
-let animTimer = null;
-
-function redraw() {
-  if (window._MD) window._MD.redraw();
+function redraw(){
+  if(window._VD) window._VD.redraw();
   refreshInfo();
-}
-
-function setMode(m) {
-  S.mode = m;
-  S.t = 0;
-  ['accel', 'projectile'].forEach(id => {
-    document.getElementById('btn-' + id).className = 'btn' + (m === id ? ' ab' : '');
-  });
-  document.getElementById('panel-accel').style.display   = m === 'accel'      ? 'block' : 'none';
-  document.getElementById('panel-proj').style.display    = m === 'projectile'  ? 'block' : 'none';
-  document.getElementById('info-proj-wrap').style.display = m === 'projectile' ? 'flex'  : 'none';
-  stopAnim();
-  updateTSlider();
-  redraw();
-}
-
-function updateTSlider() {
-  const tm = tMax();
-  const sl = document.getElementById('sl-t');
-  sl.max   = tm.toFixed(2);
-  sl.value = S.t.toFixed(2);
-  document.getElementById('val-t').textContent = S.t.toFixed(2) + ' s';
-}
-
-function onSlider(key, val) {
-  S[key] = parseFloat(val);
-  const el = document.getElementById('val-' + key);
-  if (el) {
-    if (key === 'theta') el.textContent = Math.round(val) + '\u00b0';
-    else if (key === 't') el.textContent = parseFloat(val).toFixed(2) + ' s';
-    else el.textContent = parseFloat(val).toFixed(1);
-  }
-  if (key !== 't') { stopAnim(); updateTSlider(); }
-  redraw();
-}
-
-function stopAnim() {
-  if (animTimer) { clearInterval(animTimer); animTimer = null; }
-  document.getElementById('btn-anim').textContent = '\u25B6 Oynat';
-}
-
-function toggleAnim() {
-  if (animTimer) { stopAnim(); return; }
-  document.getElementById('btn-anim').textContent = '\u23F8 Durdur';
-  S.t = 0;
-  animTimer = setInterval(() => {
-    S.t += 0.04;
-    const tm = tMax();
-    if (S.t >= tm) S.t = 0;
-    document.getElementById('sl-t').value = S.t.toFixed(2);
-    document.getElementById('val-t').textContent = S.t.toFixed(2) + ' s';
-    redraw();
-  }, 40);
-}
-
-function refreshInfo() {
-  const p    = pos(S.t);
-  const v    = vel(S.t);
-  const vMag = Math.sqrt(v.x*v.x + v.y*v.y);
-
-  document.getElementById('info-r').textContent = `(${r2(p.x)}, ${r2(p.y)}) m`;
-  document.getElementById('info-v').textContent = `(${r2(v.x)}, ${r2(v.y)}) m/s`;
-  document.getElementById('info-vmag').textContent = r2(vMag) + ' m/s';
-
-  if (S.mode === 'projectile') {
-    const par = getP();
-    const tf  = flightTime();
-    const tH  = Math.abs(par.ay) > 0.001 ? -par.v0y / par.ay : 0;
-    const pH  = pos(tH > 0 ? tH : 0);
-    const pR  = pos(tf);
-    document.getElementById('info-tf').textContent    = r2(tf) + ' s';
-    document.getElementById('info-hmax').textContent  = r2(Math.max(pH.y, 0)) + ' m';
-    document.getElementById('info-range').textContent = r2(pR.x) + ' m';
-    document.getElementById('info-v0x').textContent   = r2(par.v0x) + ' m/s';
-    document.getElementById('info-v0y').textContent   = r2(par.v0y) + ' m/s';
-  }
-
   refreshFormula();
 }
 
-function refreshFormula() {
-  const fh  = document.getElementById('formula-hint');
-  const par = getP();
-  let html  = '';
-  if (S.mode === 'projectile') {
-    html = `<span>E\u011fik At\u0131\u015f:</span><br>
-      x(t) = v\u2080cos\u03b8\u00b7t &nbsp; y(t) = v\u2080sin\u03b8\u00b7t \u2212 \u00bdg\u00b7t\u00b2<br>
-      v\u2080\u2093 = ${r2(par.v0x)} m/s &nbsp;&nbsp; v\u2080\u1D67 = ${r2(par.v0y)} m/s`;
-  } else {
-    html = `<span>Sabit \u0130vmeli Hareket:</span><br>
-      x(t) = v\u2080\u2093t + \u00bdaxt\u00b2 &nbsp; y(t) = v\u2080\u1D67t + \u00bdayt\u00b2<br>
-      v\u2093(t) = v\u2080\u2093 + axt &nbsp;&nbsp; v\u1D67(t) = v\u2080\u1D67 + ayt`;
+function setMode(m){
+  S.mode=m;
+  ['2d','3d'].forEach(id=>{
+    document.getElementById('btn-'+id).className='btn'+(m===id?' ab':'');
+  });
+  const is3=m==='3d';
+  ['va','vb'].forEach(p=>{
+    document.getElementById(p+'-z-r').style.display=is3?'flex':'none';
+    document.getElementById(p+'-p-r').style.display=is3?'flex':'none';
+  });
+  const tMax=is3?'180':'360';
+  const rMax=is3?'8.7':'7.1';
+  ['va','vb'].forEach(p=>{
+    document.getElementById(p+'-t').max=tMax;
+    document.getElementById(p+'-r').max=rMax;
+  });
+  if(!is3){S.vA.z=0;S.vB.z=0;}
+  document.getElementById('touch-bar').className=is3?'':'visible';
+  syncPol('A');syncPol('B');
+  if(S.coords==='polar') refreshPolarSliders();
+  redraw();
+}
+
+function setCoords(c){
+  S.coords=c;
+  ['cart','polar'].forEach(id=>{
+    document.getElementById('btn-'+id).className='btn'+(c===id?' ab':'');
+  });
+  ['va','vb'].forEach(p=>{
+    document.getElementById(p+'-cart').style.display=c==='cart'?'block':'none';
+    document.getElementById(p+'-polar').style.display=c==='polar'?'block':'none';
+  });
+  if(c==='polar'){syncPol('A');syncPol('B');refreshPolarSliders();}
+}
+
+function setOp(op){
+  S.op=op;
+  ['A','B','both','add','sub'].forEach(id=>{
+    document.getElementById('op-'+id).className='btn'+(op===id?' ab':'');
+  });
+  const hasRes=op==='add'||op==='sub';
+  document.getElementById('iR-row').style.display=hasRes?'flex':'none';
+  document.getElementById('iR-lbl').textContent=op==='add'?'R = A+B :':'R = A\u2212B :';
+  document.getElementById('imR-lbl').style.display=hasRes?'inline':'none';
+  redraw();
+}
+
+function onCart(V,axis,val){
+  const v=V==='A'?S.vA:S.vB;
+  v[axis]=parseFloat(val);
+  const p=V==='A'?'va':'vb';
+  document.getElementById(p+'-'+axis+'-v').textContent=fmt1(parseFloat(val));
+  syncPol(V);
+  if(S.coords==='polar')refreshPolarSliders();
+  redraw();
+}
+
+function onPolar(V,comp,val){
+  const p=POL[V];
+  const num=parseFloat(val);
+  if(comp==='r')p.r=num;
+  else if(comp==='t')p.t=num;
+  else if(comp==='p')p.p=num;
+  const pfx=V==='A'?'va':'vb';
+  if(comp==='r')document.getElementById(pfx+'-r-v').textContent=num.toFixed(2);
+  else if(comp==='t')document.getElementById(pfx+'-t-v').textContent=Math.round(num)+'\u00b0';
+  else document.getElementById(pfx+'-p-v').textContent=Math.round(num)+'\u00b0';
+  let cart;
+  if(S.mode==='2d')cart=p2c2(p.r,p.t);
+  else cart=s2c(p.r,p.t,p.p);
+  const v=V==='A'?S.vA:S.vB;
+  v.x=cart.x; v.y=cart.y; v.z=cart.z||0;
+  refreshCartSliders(V);
+  redraw();
+}
+
+function fmt1(n){ return (n>=0?' ':'')+n.toFixed(2); }
+
+function refreshCartSliders(V){
+  const v=V==='A'?S.vA:S.vB;
+  const p=V==='A'?'va':'vb';
+  ['x','y','z'].forEach(ax=>{
+    const el=document.getElementById(p+'-'+ax);
+    if(el){el.value=v[ax];document.getElementById(p+'-'+ax+'-v').textContent=fmt1(v[ax]);}
+  });
+}
+
+function refreshPolarSliders(){
+  ['A','B'].forEach(V=>{
+    const p=POL[V], pfx=V==='A'?'va':'vb';
+    const re=document.getElementById(pfx+'-r');
+    const te=document.getElementById(pfx+'-t');
+    const pe=document.getElementById(pfx+'-p');
+    if(re){re.value=p.r;document.getElementById(pfx+'-r-v').textContent=p.r.toFixed(2);}
+    if(te){te.value=p.t;document.getElementById(pfx+'-t-v').textContent=Math.round(p.t)+'\u00b0';}
+    if(pe){pe.value=p.p;document.getElementById(pfx+'-p-v').textContent=Math.round(p.p)+'\u00b0';}
+  });
+}
+
+function vStr(v){
+  if(S.mode==='3d') return `(${r2(v.x)}, ${r2(v.y)}, ${r2(v.z)})`;
+  return `(${r2(v.x)}, ${r2(v.y)})`;
+}
+
+function refreshInfo(){
+  const {vA,vB,op,mode}=S;
+  document.getElementById('iA').textContent=vStr(vA);
+  document.getElementById('iB').textContent=vStr(vB);
+  document.getElementById('imA').textContent=mag(vA).toFixed(3);
+  document.getElementById('imB').textContent=mag(vB).toFixed(3);
+  if(op==='add'||op==='sub'){
+    const rv=op==='add'?vadd(vA,vB):vsub(vA,vB);
+    document.getElementById('iR').textContent=vStr(rv);
+    document.getElementById('imR').textContent=mag(rv).toFixed(3);
   }
-  fh.innerHTML = html;
+  if(S.coords==='polar'){
+    syncPol('A');syncPol('B');
+    const pA=POL.A, pB=POL.B;
+    const ang=mode==='2d'?
+      ` \u2192 r=${pA.r.toFixed(2)}, \u03b8=${Math.round(pA.t)}\u00b0`:
+      ` \u2192 r=${pA.r.toFixed(2)}, \u03b8=${Math.round(pA.t)}\u00b0, \u03c6=${Math.round(pA.p)}\u00b0`;
+    const bng=mode==='2d'?
+      ` \u2192 r=${pB.r.toFixed(2)}, \u03b8=${Math.round(pB.t)}\u00b0`:
+      ` \u2192 r=${pB.r.toFixed(2)}, \u03b8=${Math.round(pB.t)}\u00b0, \u03c6=${Math.round(pB.p)}\u00b0`;
+    document.getElementById('iA').textContent=vStr(vA)+ang;
+    document.getElementById('iB').textContent=vStr(vB)+bng;
+  }
 }
 
-function togglePanel() {
-  const p = document.getElementById('panel');
+function refreshFormula(){
+  const fh=document.getElementById('formula-hint');
+  const {op,mode,vA,vB}=S;
+  const is3=mode==='3d';
+  let html='';
+  if(op==='add'){
+    html=`<span>Addition (component-wise):</span><br>
+      R = A + B = (A<sub>x</sub>+B<sub>x</sub>, A<sub>y</sub>+B<sub>y</sub>${is3?', A<sub>z</sub>+B<sub>z</sub>':''})<br>
+      = (${r2(vA.x)}+${r2(vB.x)}, ${r2(vA.y)}+${r2(vB.y)}${is3?`, ${r2(vA.z)}+${r2(vB.z)}`:''})
+      = (${r2(vA.x+vB.x)}, ${r2(vA.y+vB.y)}${is3?`, ${r2(vA.z+vB.z)}`:''})`;
+  } else if(op==='sub'){
+    html=`<span>Subtraction (component-wise):</span><br>
+      R = A \u2212 B = (A<sub>x</sub>\u2212B<sub>x</sub>, A<sub>y</sub>\u2212B<sub>y</sub>${is3?', A<sub>z</sub>\u2212B<sub>z</sub>':''})<br>
+      = (${r2(vA.x)}\u2212${r2(vB.x)}, ${r2(vA.y)}\u2212${r2(vB.y)}${is3?`, ${r2(vA.z)}\u2212${r2(vB.z)}`:''})
+      = (${r2(vA.x-vB.x)}, ${r2(vA.y-vB.y)}${is3?`, ${r2(vA.z-vB.z)}`:''})`;
+  } else if(S.coords==='polar'&&mode==='2d'){
+    html=`<span>Polar &hArr; Cartesian:</span><br>
+      x = r&middot;cos(&theta;)&nbsp;&nbsp;y = r&middot;sin(&theta;)<br>
+      r = &radic;(x&sup2;+y&sup2;)&nbsp;&nbsp;&theta; = atan2(y,x)`;
+  } else if(S.coords==='polar'&&mode==='3d'){
+    html=`<span>Spherical &hArr; Cartesian:</span><br>
+      x=r&middot;sin&theta;&middot;cos&phi;&nbsp; y=r&middot;sin&theta;&middot;sin&phi;&nbsp; z=r&middot;cos&theta;<br>
+      r=&radic;(x&sup2;+y&sup2;+z&sup2;)&nbsp; &theta;=acos(z/r)&nbsp; &phi;=atan2(y,x)`;
+  }
+  fh.innerHTML=html;
+  fh.className=html?'show':'';
+}
+
+function togglePanel(){
+  const p=document.getElementById('panel');
   p.classList.toggle('collapsed');
-  document.querySelector('#panel-toggle .arr').textContent =
-    p.classList.contains('collapsed') ? '\u25b2' : '\u25bc';
+  document.querySelector('#panel-toggle .arr').textContent=
+    p.classList.contains('collapsed')?'\u25b2':'\u25bc';
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  setMode('projectile');
+function selTouchVec(V){
+  S.touchVec=V;
+  document.getElementById('tb-A').className='tb-btn'+(V==='A'?' sel':'');
+  document.getElementById('tb-B').className='tb-btn'+(V==='B'?' sel':'');
+}
+
+function setupTouch(){
+  const cv=document.querySelector('canvas');
+  if(!cv){setTimeout(setupTouch,600);return;}
+  let active=false;
+
+  function handle(ex,ey){
+    if(S.mode!=='2d')return;
+    if(!S.markerVisible)return;
+    const x=(ex/window.innerWidth)*2-1;
+    const y=-(ey/window.innerHeight)*2+1;
+    const camEl=document.querySelector('[camera]');
+    if(!camEl)return;
+    const cam=camEl.getObject3D('camera');
+    if(!cam)return;
+    const ray=new THREE.Raycaster();
+    ray.setFromCamera({x,y},cam);
+    const mEl=document.getElementById('main-marker');
+    if(!mEl||!mEl.object3D)return;
+    const mObj=mEl.object3D;
+    const norm=new THREE.Vector3(0,1,0).applyQuaternion(mObj.quaternion);
+    const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(norm,mObj.position.clone());
+    const hit=new THREE.Vector3();
+    if(!ray.ray.intersectPlane(plane,hit))return;
+    const local=mObj.worldToLocal(hit.clone());
+    const mx=clamp(local.x/SCALE,-5,5);
+    const my=clamp(-local.z/SCALE,-5,5);
+    const v=S.touchVec==='A'?S.vA:S.vB;
+    v.x=mx; v.y=my;
+    refreshCartSliders(S.touchVec);
+    syncPol(S.touchVec);
+    if(S.coords==='polar')refreshPolarSliders();
+    redraw();
+  }
+
+  cv.addEventListener('touchstart',e=>{
+    if(e.target.closest&&(e.target.closest('#panel')||e.target.closest('#touch-bar')))return;
+    active=true;
+    const t=e.touches[0];
+    handle(t.clientX,t.clientY);
+  },{passive:true});
+  cv.addEventListener('touchmove',e=>{
+    if(!active)return;
+    const t=e.touches[0];
+    handle(t.clientX,t.clientY);
+  },{passive:true});
+  cv.addEventListener('touchend',()=>active=false);
+  cv.addEventListener('mousedown',e=>{
+    if(e.target.closest&&(e.target.closest('#panel')||e.target.closest('#touch-bar')))return;
+    active=true; handle(e.clientX,e.clientY);
+  });
+  cv.addEventListener('mousemove',e=>{if(active)handle(e.clientX,e.clientY);});
+  cv.addEventListener('mouseup',()=>active=false);
+}
+
+document.addEventListener('DOMContentLoaded',()=>{
+  syncPol('A'); syncPol('B');
   refreshInfo();
+  refreshFormula();
+  setOp('A');
+
+  const sc=document.querySelector('a-scene');
+  if(sc.hasLoaded) setTimeout(setupTouch,800);
+  else sc.addEventListener('loaded',()=>setTimeout(setupTouch,800));
 });
 </script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#fff;touch-action:none;width:100vw;height:100vh}
+body{background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#fff;touch-action:none}
 .a-enter-vr,.a-enter-vr-button{display:none!important}
 canvas{display:block}
-a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;}
-.a-canvas{width:100vw!important;height:100vh!important;}
 
 /* ── Hint ── */
 #hint{
@@ -489,7 +500,7 @@ a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!im
 #hint.found{background:rgba(10,40,10,.85);border-color:rgba(80,255,100,.3)}
 #hint.found .dot{background:#4f4}
 
-/* ── Marker button ── */
+/* ── Marker button (top-right) ── */
 #marker-btn{
   position:fixed;top:14px;right:14px;
   background:rgba(8,14,30,.88);border:1px solid rgba(80,120,255,.45);
@@ -497,7 +508,18 @@ a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!im
   cursor:pointer;z-index:200;text-decoration:none;display:block;
 }
 
-/* ── Panel ── */
+/* ── Touch mode selector (2D only) ── */
+#touch-bar{
+  position:fixed;top:56px;left:50%;transform:translateX(-50%);
+  display:none;gap:6px;z-index:200;
+}
+#touch-bar.visible{display:flex}
+.tb-btn{padding:5px 13px;border-radius:14px;font-size:12px;cursor:pointer;border:1.5px solid;transition:all .15s}
+#tb-A{background:rgba(50,130,255,.25);border-color:#4488ff;color:#88bbff}
+#tb-B{background:rgba(255,100,50,.25);border-color:#ff6633;color:#ffaa88}
+.tb-btn.sel{box-shadow:0 0 10px currentColor;filter:brightness(1.3)}
+
+/* ── Main panel ── */
 #panel{
   position:fixed;bottom:0;left:0;right:0;
   background:rgba(7,11,24,.95);
@@ -506,6 +528,7 @@ a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!im
   transition:transform .28s ease;
 }
 #panel.collapsed{transform:translateY(calc(100% - 40px))}
+
 #panel-toggle{
   display:flex;align-items:center;justify-content:space-between;
   padding:9px 16px;cursor:pointer;user-select:none;
@@ -514,14 +537,15 @@ a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!im
 #panel-toggle .ttl{font-size:12px;font-weight:700;letter-spacing:.8px;color:#7a99ff;text-transform:uppercase}
 #panel-toggle .arr{font-size:15px;transition:transform .28s}
 #panel.collapsed .arr{transform:rotate(180deg)}
-#panel-body{padding:11px 13px 14px;max-height:48vh;overflow-y:auto;overflow-x:hidden}
 
-/* ── rows & layout ── */
+#panel-body{padding:11px 13px 14px;max-height:46vh;overflow-y:auto;overflow-x:hidden}
+
+/* rows */
 .row{display:flex;gap:7px;margin-bottom:9px;align-items:center;flex-wrap:wrap}
 .rlbl{font-size:11px;color:#8899bb;text-transform:uppercase;letter-spacing:.4px;min-width:26px}
 .divider{height:1px;background:rgba(255,255,255,.07);margin:9px 0}
 
-/* ── buttons ── */
+/* buttons */
 .btn-g{display:flex;gap:4px;flex-wrap:wrap}
 .btn{
   padding:5px 11px;border:1px solid rgba(255,255,255,.14);
@@ -530,56 +554,55 @@ a-scene{position:fixed!important;top:0!important;left:0!important;width:100vw!im
 }
 .btn:hover{background:rgba(255,255,255,.11)}
 .btn.ab{background:rgba(50,130,255,.28);border-color:#4488ff;color:#88bbff}
+.btn.ao{background:rgba(255,120,50,.25);border-color:#ff7744;color:#ffaa77}
 .btn.ag{background:rgba(40,200,100,.22);border-color:#44cc77;color:#66ee99}
+.btn.ap{background:rgba(150,80,255,.22);border-color:#aa55ff;color:#cc88ff}
 
-/* ── sliders grid ── */
+/* vector boxes */
 .vgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:9px}
 .vbox{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 10px;border:1px solid rgba(255,255,255,.07)}
-.vbox.vc{border-color:rgba(50,140,255,.28)}
-.vbox.vp{border-color:rgba(255,200,50,.28)}
-.vtitle{font-size:12px;font-weight:700;margin-bottom:7px}
-.vc .vtitle{color:#5599ff}
-.vp .vtitle{color:#ffcc44}
+.vbox.va{border-color:rgba(50,140,255,.28)}
+.vbox.vb{border-color:rgba(255,100,50,.28)}
+.vtitle{font-size:13px;font-weight:700;margin-bottom:7px}
+.va .vtitle{color:#5599ff}
+.vb .vtitle{color:#ff7744}
 
 .srow{display:flex;align-items:center;gap:5px;margin-bottom:5px}
-.slbl{font-size:11px;color:#99aabb;width:28px;flex-shrink:0;font-style:italic}
+.slbl{font-size:11px;color:#99aabb;width:11px;font-style:italic;flex-shrink:0}
 input[type=range]{
   flex:1;-webkit-appearance:none;height:4px;border-radius:2px;
   background:rgba(255,255,255,.14);outline:none;min-width:0;
 }
-input[type=range]::-webkit-slider-thumb{
-  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;cursor:pointer;
-  border:2px solid rgba(255,255,255,.25);
-}
-.vc input[type=range]::-webkit-slider-thumb{background:#4488ff}
-.vp input[type=range]::-webkit-slider-thumb{background:#ffcc22}
-.sval{font-size:11px;color:#ccddee;width:46px;text-align:right;font-family:monospace;flex-shrink:0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;cursor:pointer;border:2px solid rgba(255,255,255,.25)}
+.va input[type=range]::-webkit-slider-thumb{background:#4488ff}
+.vb input[type=range]::-webkit-slider-thumb{background:#ff6633}
+.sval{font-size:11px;color:#ccddee;width:36px;text-align:right;font-family:monospace;flex-shrink:0}
 
-/* ── time row ── */
-.tbox{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 10px;
-  border:1px solid rgba(100,255,150,.18);margin-bottom:9px}
-.tbox .vtitle{color:#66ee99}
-.tbox input[type=range]::-webkit-slider-thumb{background:#44cc77}
-
-/* ── info ── */
+/* info panel */
 #info{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 11px;margin-top:2px}
 .irow{display:flex;gap:7px;margin-bottom:3px;align-items:baseline;flex-wrap:wrap}
 .ilbl{font-size:11px;color:#8899bb;min-width:72px;flex-shrink:0}
 .ival{font-size:11.5px;color:#cce;font-family:monospace}
-.ival.bl{color:#88bbff}.ival.or{color:#ffaa77}.ival.gr{color:#66ffaa}.ival.yw{color:#ffdd66}
+.ival.bl{color:#88bbff}.ival.or{color:#ffaa77}.ival.gr{color:#66ffaa}
 
-/* ── formula ── */
+/* formula hint */
 #formula-hint{
   margin-top:7px;padding:7px 10px;background:rgba(255,255,255,.03);
-  border-radius:6px;font-size:11px;color:#8899bb;line-height:1.7;
+  border-radius:6px;font-size:11px;color:#8899bb;line-height:1.6;display:none;
 }
+#formula-hint.show{display:block}
 #formula-hint span{color:#aabbdd}
 </style>
 </head>
 <body>
 
-<div id="hint"><div class="dot"></div><span id="hint-txt">Kamerayı Hiro marker'a yöneltin</span></div>
+<div id="hint"><div class="dot"></div><span id="hint-txt">Point camera at Hiro marker</span></div>
 <a id="marker-btn" href="marker.html" target="_blank">&#x1F4C4; Hiro Marker</a>
+
+<div id="touch-bar">
+  <div class="tb-btn sel" id="tb-A" onclick="selTouchVec('A')">&#x2192; Move A</div>
+  <div class="tb-btn" id="tb-B" onclick="selTouchVec('B')">&#x2192; Move B</div>
+</div>
 
 <!-- AR Scene -->
 <a-scene
@@ -590,7 +613,7 @@ input[type=range]::-webkit-slider-thumb{
   loading-screen="dotsColor:#5599ff; backgroundColor:#07090f">
 
   <a-marker preset="hiro" id="main-marker">
-    <a-entity id="motion-root" motion-display></a-entity>
+    <a-entity id="vec-root" vector-display></a-entity>
   </a-marker>
   <a-entity camera></a-entity>
 </a-scene>
@@ -598,74 +621,84 @@ input[type=range]::-webkit-slider-thumb{
 <!-- UI Panel -->
 <div id="panel">
   <div id="panel-toggle" onclick="togglePanel()">
-    <span class="ttl">&#x25B6; AR Hareket Sim&uuml;lat&ouml;r&uuml;</span>
+    <span class="ttl">&#x25B6; AR Vector Explorer</span>
     <span class="arr">&#x25BC;</span>
   </div>
   <div id="panel-body">
 
-    <!-- Mode selector -->
+    <!-- Mode & Coord system -->
     <div class="row">
-      <span class="rlbl">Mod</span>
+      <span class="rlbl">Mode</span>
       <div class="btn-g">
-        <button class="btn" id="btn-accel"      onclick="setMode('accel')">Sabit &#x0130;vmeli</button>
-        <button class="btn ab" id="btn-projectile" onclick="setMode('projectile')">E&#x011F;ik At&#x131;&#x15F;</button>
+        <button class="btn ab" id="btn-2d" onclick="setMode('2d')">2D</button>
+        <button class="btn" id="btn-3d" onclick="setMode('3d')">3D</button>
       </div>
       <span style="flex:1"></span>
-      <button class="btn ag" id="btn-anim" onclick="toggleAnim()">&#x25B6; Oynat</button>
+      <span class="rlbl">Coords</span>
+      <div class="btn-g">
+        <button class="btn ab" id="btn-cart" onclick="setCoords('cart')">Cartesian</button>
+        <button class="btn" id="btn-polar" onclick="setCoords('polar')">Polar</button>
+      </div>
+    </div>
+
+    <!-- Operation -->
+    <div class="row">
+      <span class="rlbl">Show</span>
+      <div class="btn-g">
+        <button class="btn ab" id="op-A"    onclick="setOp('A')">A only</button>
+        <button class="btn"    id="op-B"    onclick="setOp('B')">B only</button>
+        <button class="btn"    id="op-both" onclick="setOp('both')">A &amp; B</button>
+        <button class="btn"    id="op-add"  onclick="setOp('add')">A + B</button>
+        <button class="btn"    id="op-sub"  onclick="setOp('sub')">A &minus; B</button>
+      </div>
     </div>
 
     <div class="divider"></div>
 
-    <!-- Sabit ivmeli controls -->
-    <div id="panel-accel" style="display:none">
-      <div class="vgrid">
-        <div class="vbox vc">
-          <div class="vtitle">Ba&#x15F;lang&#x131;&#x00E7; H&#x131;z&#x131;</div>
-          <div class="srow"><span class="slbl">v&#x2080;&#x2093;</span><input type="range" min="-8" max="8" step="0.1" value="2" oninput="onSlider('v0x',this.value)"><span class="sval" id="val-v0x">2.0</span></div>
-          <div class="srow"><span class="slbl">v&#x2080;&#x1D67;</span><input type="range" min="-8" max="8" step="0.1" value="4" oninput="onSlider('v0y',this.value)"><span class="sval" id="val-v0y">4.0</span></div>
+    <!-- Vector sliders -->
+    <div class="vgrid">
+      <!-- A -->
+      <div class="vbox va">
+        <div class="vtitle">Vector A&#x20D7;</div>
+        <div id="va-cart">
+          <div class="srow"><span class="slbl">x</span><input type="range" id="va-x" min="-5" max="5" step="0.1" value="3" oninput="onCart('A','x',this.value)"><span class="sval" id="va-x-v"> 3.00</span></div>
+          <div class="srow"><span class="slbl">y</span><input type="range" id="va-y" min="-5" max="5" step="0.1" value="2" oninput="onCart('A','y',this.value)"><span class="sval" id="va-y-v"> 2.00</span></div>
+          <div class="srow" id="va-z-r" style="display:none"><span class="slbl">z</span><input type="range" id="va-z" min="-5" max="5" step="0.1" value="0" oninput="onCart('A','z',this.value)"><span class="sval" id="va-z-v"> 0.00</span></div>
         </div>
-        <div class="vbox vp">
-          <div class="vtitle">&#x0130;vme</div>
-          <div class="srow"><span class="slbl">a&#x2093;</span><input type="range" min="-10" max="10" step="0.1" value="0" oninput="onSlider('ax',this.value)"><span class="sval" id="val-ax">0.0</span></div>
-          <div class="srow"><span class="slbl">a&#x1D67;</span><input type="range" min="-10" max="10" step="0.1" value="-5" oninput="onSlider('ay',this.value)"><span class="sval" id="val-ay">-5.0</span></div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Eğik atış controls -->
-    <div id="panel-proj">
-      <div class="vgrid">
-        <div class="vbox vc">
-          <div class="vtitle">F&#x131;rlatma</div>
-          <div class="srow"><span class="slbl">v&#x2080;</span><input type="range" min="1" max="10" step="0.1" value="5" oninput="onSlider('v0',this.value)"><span class="sval" id="val-v0">5.0</span></div>
-          <div class="srow"><span class="slbl">&#x03B8;</span><input type="range" min="5" max="85" step="1" value="45" oninput="onSlider('theta',this.value)"><span class="sval" id="val-theta">45&deg;</span></div>
-        </div>
-        <div class="vbox vp">
-          <div class="vtitle">Yer&#xE7;ekimi</div>
-          <div class="srow"><span class="slbl">g</span><input type="range" min="1" max="20" step="0.1" value="9.8" oninput="onSlider('g',this.value)"><span class="sval" id="val-g">9.8</span></div>
+        <div id="va-polar" style="display:none">
+          <div class="srow"><span class="slbl">r</span><input type="range" id="va-r" min="0" max="7.1" step="0.1" value="3.61" oninput="onPolar('A','r',this.value)"><span class="sval" id="va-r-v">3.61</span></div>
+          <div class="srow"><span class="slbl">&theta;</span><input type="range" id="va-t" min="0" max="360" step="1" value="34" oninput="onPolar('A','t',this.value)"><span class="sval" id="va-t-v"> 34&deg;</span></div>
+          <div class="srow" id="va-p-r" style="display:none"><span class="slbl">&phi;</span><input type="range" id="va-p" min="0" max="360" step="1" value="0" oninput="onPolar('A','p',this.value)"><span class="sval" id="va-p-v">  0&deg;</span></div>
         </div>
       </div>
-    </div>
 
-    <!-- Time slider -->
-    <div class="tbox">
-      <div class="vtitle">Zaman / Time</div>
-      <div class="srow">
-        <span class="slbl">t</span>
-        <input type="range" id="sl-t" min="0" max="2" step="0.02" value="0" oninput="onSlider('t',this.value)">
-        <span class="sval" id="val-t">0.00 s</span>
+      <!-- B -->
+      <div class="vbox vb">
+        <div class="vtitle">Vector B&#x20D7;</div>
+        <div id="vb-cart">
+          <div class="srow"><span class="slbl">x</span><input type="range" id="vb-x" min="-5" max="5" step="0.1" value="-1" oninput="onCart('B','x',this.value)"><span class="sval" id="vb-x-v">-1.00</span></div>
+          <div class="srow"><span class="slbl">y</span><input type="range" id="vb-y" min="-5" max="5" step="0.1" value="3" oninput="onCart('B','y',this.value)"><span class="sval" id="vb-y-v"> 3.00</span></div>
+          <div class="srow" id="vb-z-r" style="display:none"><span class="slbl">z</span><input type="range" id="vb-z" min="-5" max="5" step="0.1" value="0" oninput="onCart('B','z',this.value)"><span class="sval" id="vb-z-v"> 0.00</span></div>
+        </div>
+        <div id="vb-polar" style="display:none">
+          <div class="srow"><span class="slbl">r</span><input type="range" id="vb-r" min="0" max="7.1" step="0.1" value="3.16" oninput="onPolar('B','r',this.value)"><span class="sval" id="vb-r-v">3.16</span></div>
+          <div class="srow"><span class="slbl">&theta;</span><input type="range" id="vb-t" min="0" max="360" step="1" value="121" oninput="onPolar('B','t',this.value)"><span class="sval" id="vb-t-v">121&deg;</span></div>
+          <div class="srow" id="vb-p-r" style="display:none"><span class="slbl">&phi;</span><input type="range" id="vb-p" min="0" max="360" step="1" value="0" oninput="onPolar('B','p',this.value)"><span class="sval" id="vb-p-v">  0&deg;</span></div>
+        </div>
       </div>
     </div>
 
     <!-- Info -->
     <div id="info">
-      <div class="irow"><span class="ilbl">r&#x20D7;(t) =</span><span class="ival bl" id="info-r"></span></div>
-      <div class="irow"><span class="ilbl">v&#x20D7;(t) =</span><span class="ival or" id="info-v"></span></div>
-      <div class="irow"><span class="ilbl">|v&#x20D7;(t)| =</span><span class="ival or" id="info-vmag"></span></div>
-      <div id="info-proj-wrap">
-        <div class="irow"><span class="ilbl">v&#x2080;&#x2093; =</span><span class="ival yw" id="info-v0x"></span><span style="width:10px"></span><span class="ilbl">v&#x2080;&#x1D67; =</span><span class="ival yw" id="info-v0y"></span></div>
-        <div class="irow"><span class="ilbl">T (u&#x15F;u&#x15F; s.) =</span><span class="ival gr" id="info-tf"></span><span style="width:10px"></span><span class="ilbl">H&#x2098;&#x2090;&#x2093; =</span><span class="ival gr" id="info-hmax"></span></div>
-        <div class="irow"><span class="ilbl">Menzil R =</span><span class="ival gr" id="info-range"></span></div>
+      <div class="irow"><span class="ilbl">A&#x20D7; =</span><span class="ival bl" id="iA"></span></div>
+      <div class="irow"><span class="ilbl">B&#x20D7; =</span><span class="ival or" id="iB"></span></div>
+      <div class="irow" id="iR-row" style="display:none"><span class="ilbl" id="iR-lbl">R&#x20D7; =</span><span class="ival gr" id="iR"></span></div>
+      <div class="irow">
+        <span class="ilbl">|A&#x20D7;| =</span><span class="ival bl" id="imA"></span>
+        <span style="width:10px"></span>
+        <span class="ilbl">|B&#x20D7;| =</span><span class="ival or" id="imB"></span>
+        <span style="width:10px"></span>
+        <span class="ilbl" id="imR-lbl" style="display:none">|R&#x20D7;| =</span><span class="ival gr" id="imR"></span>
       </div>
     </div>
 
