@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hiro Marker – AR Hareket Simülatörü</title>
+<style>
+  body{
+    margin:0;padding:24px;
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+    background:#f0f4f8;color:#222;
+    display:flex;flex-direction:column;align-items:center;min-height:100vh;
+  }
+  h1{font-size:22px;margin-bottom:6px;color:#1a2a4a}
+  p{font-size:14px;color:#445;margin-bottom:20px;text-align:center;max-width:480px;line-height:1.6}
+  .marker-wrap{
+    background:#fff;padding:28px;border-radius:12px;
+    box-shadow:0 4px 24px rgba(0,0,0,.12);
+    display:flex;flex-direction:column;align-items:center;gap:12px;
+  }
+  img{width:260px;height:260px;display:block;image-rendering:pixelated}
+  .caption{font-size:12px;color:#888;text-align:center}
+  .tip{
+    margin-top:20px;max-width:480px;background:#fff;
+    border-radius:10px;padding:16px 20px;
+    box-shadow:0 2px 12px rgba(0,0,0,.08);font-size:13px;line-height:1.7;color:#334;
+  }
+  .tip h2{font-size:15px;margin-bottom:8px;color:#1a3a6a}
+  .tip li{margin-left:16px;margin-bottom:4px}
+  a.back{
+    margin-top:20px;padding:10px 24px;
+    background:#1a4aaa;color:#fff;border-radius:8px;
+    text-decoration:none;font-size:14px;font-weight:600;
+  }
+</style>
+</head>
+<body>
+<h1>Hiro Marker</h1>
+<p>Bu sayfayı yazdırın veya ikinci bir ekranda açın.<br>
+   Uygulamayı başlatmak için kameranızı marker'a yöneltin.</p>
+
+<div class="marker-wrap">
+  <img
+    src="https://raw.githubusercontent.com/AR-js-org/AR.js/master/data/images/hiro.png"
+    alt="Hiro AR Marker"
+    onerror="this.src='https://cdn.jsdelivr.net/gh/jeromeetienne/AR.js@2.1.8/data/images/hiro.png'">
+  <div class="caption">Hiro Marker &mdash; AR.js standart deseni</div>
+</div>
+
+<div class="tip">
+  <h2>&#x1F4A1; Nasıl kullanılır?</h2>
+  <ul>
+    <li>Bu sayfayı tam boyutta yazdırın (veya tablet/monitörde açın).</li>
+    <li><strong>index.html</strong>'i telefonunuzda açın (tiiny.host üzerinden barındırın).</li>
+    <li>Kamera erişimine izin verin.</li>
+    <li>Kamerayı Hiro marker'a yöneltin — hareket simülasyonu marker üzerinde görünecek.</li>
+  </ul>
+
+  <h2 style="margin-top:12px">&#x1F9EE; Neler keşfedebilirsiniz?</h2>
+  <ul>
+    <li><strong>Sabit İvmeli Hareket</strong> — v₀x, v₀y, ax, ay bileşenlerini ayarlayın; 2D yörüngeyi gözlemleyin.</li>
+    <li><strong>Eğik Atış</strong> — başlangıç hızı v₀ ve açı θ ile parabolik yörüngeyi inceleyin.</li>
+    <li><strong>Zaman kaydırıcısı</strong> — t anındaki konum ve hızı görün; bileşenleri (vx, vy) ayrı ayrı izleyin.</li>
+    <li><strong>Oynat düğmesi</strong> — hareketi otomatik animasyonla izleyin.</li>
+    <li><strong>H<sub>max</sub> ve R</strong> — eğik atışta maksimum yükseklik ve menzil noktaları işaretlidir.</li>
+  </ul>
+</div>
+
+<a class="back" href="index.html">&#x2190; AR Uygulamasına Dön</a>
+</body>
+</html>

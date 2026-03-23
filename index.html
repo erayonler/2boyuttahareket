@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>AR Hareket Simülatörü</title>
+<script src="https://aframe.io/releases/1.4.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/AR-js-org/AR.js@3.4.5/aframe/build/aframe-ar.js"></script>
+<script>
+// ═══════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════
+const SCALE = 0.055;
+
+const S = {
+  mode:    'projectile', // 'accel' | 'projectile'
+  // sabit ivmeli params
+  v0x: 2, v0y: 4,
+  ax:  0, ay: -5,
+  // eğik atış params
+  v0: 5, theta: 45, g: 9.8,
+  // shared
+  t: 0,
+  markerVisible: false
+};
+
+// ═══════════════════════════════════════════
+// PHYSICS
+// ═══════════════════════════════════════════
+function getP() {
+  if (S.mode === 'projectile') {
+    const th = S.theta * Math.PI / 180;
+    return { v0x: S.v0 * Math.cos(th), v0y: S.v0 * Math.sin(th), ax: 0, ay: -S.g };
+  }
+  return { v0x: S.v0x, v0y: S.v0y, ax: S.ax, ay: S.ay };
+}
+
+function pos(t) {
+  const p = getP();
+  return { x: p.v0x*t + 0.5*p.ax*t*t, y: p.v0y*t + 0.5*p.ay*t*t };
+}
+
+function vel(t) {
+  const p = getP();
+  return { x: p.v0x + p.ax*t, y: p.v0y + p.ay*t };
+}
+
+function flightTime() {
+  const p = getP();
+  if (Math.abs(p.ay) < 0.001) return 4;
+  const tf = -2 * p.v0y / p.ay;
+  return tf > 0.05 ? tf : 4;
+}
+
+function tMax() {
+  if (S.mode === 'projectile') return Math.max(flightTime(), 0.5);
+  // accel mode: find when trajectory leaves visible area or after 3s
+  return 3;
+}
+
+// ═══════════════════════════════════════════
+// THREE.JS HELPERS
+// ═══════════════════════════════════════════
+function mathToAR(mx, my) {
+  return new THREE.Vector3(mx * SCALE, my * SCALE, 0);
+}
+
+function r2(n) { return Math.round(n * 100) / 100; }
+
+function makeArrow(vec3, color) {
+  const len = vec3.length();
+  if (len < 0.002) return null;
+  const hl = Math.min(len * 0.22, 0.065);
+  const hw = hl * 0.52;
+  return new THREE.ArrowHelper(vec3.clone().normalize(), new THREE.Vector3(), len, color, hl, hw);
+}
+
+function makeLabel(text, pos3, color, sz = 0.06) {
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 80;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, 256, 80);
+  ctx.font = 'bold 36px Arial';
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 128, 40);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(cv), transparent: true, depthTest: false
+  }));
+  sp.position.copy(pos3);
+  sp.scale.set(sz * 3.2, sz, 1);
+  return sp;
+}
+
+function disposeFull(obj) {
+  if (!obj) return;
+  if (obj.children && obj.children.length) { [...obj.children].forEach(disposeFull); }
+  if (obj.geometry) obj.geometry.dispose();
+  if (obj.material) {
+    if (obj.material.map) obj.material.map.dispose();
+    obj.material.dispose();
+  }
+}
+
+// ═══════════════════════════════════════════
+// A-FRAME COMPONENT
+// ═══════════════════════════════════════════
+AFRAME.registerComponent('motion-display', {
+  init: function () {
+    this.root = this.el.object3D;
+    this.pool = [];
+    window._MD = this;
+
+    const marker = this.el.parentElement;
+    marker.addEventListener('markerFound', () => {
+      S.markerVisible = true;
+      document.getElementById('hint').classList.add('found');
+      document.getElementById('hint-txt').textContent = 'Marker algılandı!';
+    });
+    marker.addEventListener('markerLost', () => {
+      S.markerVisible = false;
+      document.getElementById('hint').classList.remove('found');
+      document.getElementById('hint-txt').textContent = "Kamerayı Hiro marker'a yöneltin";
+    });
+
+    // add ambient + directional light for phong material
+    const amb = new THREE.AmbientLight(0xffffff, 0.6);
+    this.root.add(amb);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+    dir.position.set(1, 2, 1);
+    this.root.add(dir);
+
+    setTimeout(() => this.redraw(), 500);
+  },
+
+  clear: function () {
+    this.pool.forEach(o => { this.root.remove(o); disposeFull(o); });
+    this.pool = [];
+  },
+
+  put: function (o) { if (o) { this.root.add(o); this.pool.push(o); } return o; },
+
+  drawGrid: function () {
+    // Horizontal ground grid
+    const gg = new THREE.GridHelper(0.72, 8, 0x1a2535, 0x111820);
+    gg.position.y = 0.001;
+    this.put(gg);
+    // Vertical back grid (XY plane, trajectory lives here)
+    const gv = new THREE.GridHelper(0.72, 8, 0x2a3850, 0x1a2535);
+    gv.rotation.x = Math.PI / 2;
+    gv.position.z = 0;
+    this.put(gv);
+  },
+
+  drawAxes: function () {
+    const L = 0.38;
+    const line = (p1, p2, col) => {
+      const g = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+      const m = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.7 });
+      return new THREE.Line(g, m);
+    };
+    // x axis (horizontal right)
+    this.put(line(new THREE.Vector3(-L, 0, 0), new THREE.Vector3(L, 0, 0), 0xff5555));
+    this.put(makeLabel('x', new THREE.Vector3(L + 0.05, 0.02, 0), '#ff7777', 0.052));
+    // y axis (vertical up)
+    this.put(line(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, L, 0), 0x55cc55));
+    this.put(makeLabel('y', new THREE.Vector3(0.04, L + 0.05, 0), '#77dd77', 0.052));
+    // origin dot
+    const og = new THREE.SphereGeometry(0.007, 8, 6);
+    const om = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.put(new THREE.Mesh(og, om));
+  },
+
+  drawTrajectory: function () {
+    const tm  = tMax();
+    const N   = 80;
+    const allPts  = [];
+    const pastPts = [];
+
+    for (let i = 0; i <= N; i++) {
+      const t = (i / N) * tm;
+      const p = pos(t);
+      if (S.mode === 'projectile' && p.y < -0.02) break;
+      const ar = mathToAR(p.x, p.y);
+      allPts.push(ar.clone());
+      if (t <= S.t + 0.001) pastPts.push(ar.clone());
+    }
+
+    if (allPts.length >= 2) {
+      const g = new THREE.BufferGeometry().setFromPoints(allPts);
+      const m = new THREE.LineBasicMaterial({ color: 0x3355aa, transparent: true, opacity: 0.45 });
+      this.put(new THREE.Line(g, m));
+    }
+    if (pastPts.length >= 2) {
+      const g = new THREE.BufferGeometry().setFromPoints(pastPts);
+      const m = new THREE.LineBasicMaterial({ color: 0x66aaff, transparent: true, opacity: 0.95 });
+      this.put(new THREE.Line(g, m));
+    }
+  },
+
+  drawBall: function () {
+    const p   = pos(S.t);
+    const v   = vel(S.t);
+    const par = getP();
+    const arPos = mathToAR(p.x, p.y);
+
+    // Ball
+    const geo = new THREE.SphereGeometry(0.020, 16, 12);
+    const mat = new THREE.MeshPhongMaterial({ color: 0x44aaff, emissive: 0x1133aa, shininess: 80 });
+    const ball = new THREE.Mesh(geo, mat);
+    ball.position.copy(arPos);
+    this.put(ball);
+
+    // Glow halo
+    const rg = new THREE.RingGeometry(0.022, 0.030, 24);
+    const rm = new THREE.MeshBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.45, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(rg, rm);
+    ring.position.copy(arPos);
+    this.put(ring);
+
+    // Velocity arrow at ball
+    const vAR = new THREE.Vector3(v.x * SCALE, v.y * SCALE, 0);
+    const arrV = makeArrow(vAR, 0xff6633);
+    if (arrV) {
+      arrV.position.copy(arPos);
+      this.put(arrV);
+      this.put(makeLabel('v\u20D7', arPos.clone().add(vAR.clone().multiplyScalar(1.25)), '#ff9966', 0.052));
+    }
+
+    // vx component (dashed)
+    const vxAR = new THREE.Vector3(v.x * SCALE, 0, 0);
+    if (Math.abs(vxAR.x) > 0.003) {
+      const tip = arPos.clone().add(vxAR);
+      const pts = []; const ND = 10;
+      for (let i = 0; i < ND; i++) {
+        pts.push(arPos.clone().lerp(tip, i / ND));
+        pts.push(arPos.clone().lerp(tip, (i + 0.6) / ND));
+      }
+      const dg = new THREE.BufferGeometry().setFromPoints(pts);
+      const dm = new THREE.LineBasicMaterial({ color: 0xff8866, transparent: true, opacity: 0.5 });
+      this.put(new THREE.LineSegments(dg, dm));
+      this.put(makeLabel('vₓ', tip.clone().add(new THREE.Vector3(0, 0.03, 0)), '#ff8866', 0.042));
+    }
+
+    // vy component (dashed)
+    const vyAR = new THREE.Vector3(0, v.y * SCALE, 0);
+    if (Math.abs(vyAR.y) > 0.003) {
+      const tipY = arPos.clone().add(vyAR);
+      const pts2 = []; const ND2 = 10;
+      for (let i = 0; i < ND2; i++) {
+        pts2.push(arPos.clone().lerp(tipY, i / ND2));
+        pts2.push(arPos.clone().lerp(tipY, (i + 0.6) / ND2));
+      }
+      const dg2 = new THREE.BufferGeometry().setFromPoints(pts2);
+      const dm2 = new THREE.LineBasicMaterial({ color: 0x88ddff, transparent: true, opacity: 0.5 });
+      this.put(new THREE.LineSegments(dg2, dm2));
+      this.put(makeLabel('vᵧ', tipY.clone().add(new THREE.Vector3(0.04, 0, 0)), '#88ddff', 0.042));
+    }
+
+    // Initial velocity arrow at origin (shown faintly when t > 0)
+    const v0AR = new THREE.Vector3(par.v0x * SCALE, par.v0y * SCALE, 0);
+    const arr0 = makeArrow(v0AR, 0xffcc22);
+    if (arr0) {
+      if (S.t > 0.05) {
+        arr0.line.material.opacity = 0.25;
+        arr0.cone.material.opacity = 0.25;
+        arr0.line.material.transparent = true;
+        arr0.cone.material.transparent = true;
+      }
+      this.put(arr0);
+      if (S.t < 0.05) {
+        this.put(makeLabel('v\u20D7\u2080', v0AR.clone().multiplyScalar(1.2), '#ffdd66', 0.052));
+      }
+    }
+  },
+
+  drawKeyPoints: function () {
+    if (S.mode === 'projectile') {
+      const par = getP();
+
+      // Max height point
+      if (Math.abs(par.ay) > 0.001) {
+        const tH = -par.v0y / par.ay;
+        if (tH > 0) {
+          const pH = pos(tH);
+          const arH = mathToAR(pH.x, pH.y);
+
+          const gH = new THREE.SphereGeometry(0.011, 8, 6);
+          const mH = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
+          const msh = new THREE.Mesh(gH, mH);
+          msh.position.copy(arH);
+          this.put(msh);
+          this.put(makeLabel('H', arH.clone().add(new THREE.Vector3(0.05, 0.03, 0)), '#ffdd44', 0.048));
+
+          // Dashed vertical from H to ground
+          const bot = mathToAR(pH.x, 0);
+          const pts = []; const N = 12;
+          for (let i = 0; i < N; i++) {
+            pts.push(arH.clone().lerp(bot, i / N));
+            pts.push(arH.clone().lerp(bot, (i + 0.6) / N));
+          }
+          const dg = new THREE.BufferGeometry().setFromPoints(pts);
+          const dm = new THREE.LineBasicMaterial({ color: 0xffcc00, transparent: true, opacity: 0.35 });
+          this.put(new THREE.LineSegments(dg, dm));
+        }
+      }
+
+      // Landing point
+      const tf = flightTime();
+      const pf = pos(tf);
+      const arF = mathToAR(pf.x, 0);
+      const gF = new THREE.SphereGeometry(0.011, 8, 6);
+      const mF = new THREE.MeshBasicMaterial({ color: 0xff4444 });
+      const mshF = new THREE.Mesh(gF, mF);
+      mshF.position.copy(arF);
+      this.put(mshF);
+      this.put(makeLabel('R', arF.clone().add(new THREE.Vector3(0, -0.04, 0)), '#ff7766', 0.048));
+
+      // Range arrow on ground
+      const rangeEnd = mathToAR(pf.x, 0.002);
+      const rangeVec = rangeEnd.clone();
+      const arrR = makeArrow(rangeVec, 0xff4444);
+      if (arrR) {
+        arrR.line.material.opacity = 0.3;
+        arrR.cone.material.opacity = 0.3;
+        arrR.line.material.transparent = true;
+        arrR.cone.material.transparent = true;
+        this.put(arrR);
+      }
+
+    } else {
+      // accel mode: mark acceleration vector
+      const par = getP();
+      const aAR = new THREE.Vector3(par.ax * SCALE * 1.5, par.ay * SCALE * 1.5, 0);
+      if (aAR.length() > 0.003) {
+        const arrA = makeArrow(aAR, 0xcc44ff);
+        if (arrA) {
+          this.put(arrA);
+          this.put(makeLabel('a\u20D7', aAR.clone().multiplyScalar(1.2), '#dd88ff', 0.052));
+        }
+      }
+    }
+  },
+
+  redraw: function () {
+    this.clear();
+    this.drawGrid();
+    this.drawAxes();
+    this.drawTrajectory();
+    this.drawKeyPoints();
+    this.drawBall();
+  }
+});
+
+// ═══════════════════════════════════════════
+// UI LOGIC
+// ═══════════════════════════════════════════
+let animTimer = null;
+
+function redraw() {
+  if (window._MD) window._MD.redraw();
+  refreshInfo();
+}
+
+function setMode(m) {
+  S.mode = m;
+  S.t = 0;
+  ['accel', 'projectile'].forEach(id => {
+    document.getElementById('btn-' + id).className = 'btn' + (m === id ? ' ab' : '');
+  });
+  document.getElementById('panel-accel').style.display   = m === 'accel'      ? 'block' : 'none';
+  document.getElementById('panel-proj').style.display    = m === 'projectile'  ? 'block' : 'none';
+  document.getElementById('info-proj-wrap').style.display = m === 'projectile' ? 'flex'  : 'none';
+  stopAnim();
+  updateTSlider();
+  redraw();
+}
+
+function updateTSlider() {
+  const tm = tMax();
+  const sl = document.getElementById('sl-t');
+  sl.max   = tm.toFixed(2);
+  sl.value = S.t.toFixed(2);
+  document.getElementById('val-t').textContent = S.t.toFixed(2) + ' s';
+}
+
+function onSlider(key, val) {
+  S[key] = parseFloat(val);
+  const el = document.getElementById('val-' + key);
+  if (el) {
+    if (key === 'theta') el.textContent = Math.round(val) + '\u00b0';
+    else if (key === 't') el.textContent = parseFloat(val).toFixed(2) + ' s';
+    else el.textContent = parseFloat(val).toFixed(1);
+  }
+  if (key !== 't') { stopAnim(); updateTSlider(); }
+  redraw();
+}
+
+function stopAnim() {
+  if (animTimer) { clearInterval(animTimer); animTimer = null; }
+  document.getElementById('btn-anim').textContent = '\u25B6 Oynat';
+}
+
+function toggleAnim() {
+  if (animTimer) { stopAnim(); return; }
+  document.getElementById('btn-anim').textContent = '\u23F8 Durdur';
+  S.t = 0;
+  animTimer = setInterval(() => {
+    S.t += 0.04;
+    const tm = tMax();
+    if (S.t >= tm) S.t = 0;
+    document.getElementById('sl-t').value = S.t.toFixed(2);
+    document.getElementById('val-t').textContent = S.t.toFixed(2) + ' s';
+    redraw();
+  }, 40);
+}
+
+function refreshInfo() {
+  const p    = pos(S.t);
+  const v    = vel(S.t);
+  const vMag = Math.sqrt(v.x*v.x + v.y*v.y);
+
+  document.getElementById('info-r').textContent = `(${r2(p.x)}, ${r2(p.y)}) m`;
+  document.getElementById('info-v').textContent = `(${r2(v.x)}, ${r2(v.y)}) m/s`;
+  document.getElementById('info-vmag').textContent = r2(vMag) + ' m/s';
+
+  if (S.mode === 'projectile') {
+    const par = getP();
+    const tf  = flightTime();
+    const tH  = Math.abs(par.ay) > 0.001 ? -par.v0y / par.ay : 0;
+    const pH  = pos(tH > 0 ? tH : 0);
+    const pR  = pos(tf);
+    document.getElementById('info-tf').textContent    = r2(tf) + ' s';
+    document.getElementById('info-hmax').textContent  = r2(Math.max(pH.y, 0)) + ' m';
+    document.getElementById('info-range').textContent = r2(pR.x) + ' m';
+    document.getElementById('info-v0x').textContent   = r2(par.v0x) + ' m/s';
+    document.getElementById('info-v0y').textContent   = r2(par.v0y) + ' m/s';
+  }
+
+  refreshFormula();
+}
+
+function refreshFormula() {
+  const fh  = document.getElementById('formula-hint');
+  const par = getP();
+  let html  = '';
+  if (S.mode === 'projectile') {
+    html = `<span>E\u011fik At\u0131\u015f:</span><br>
+      x(t) = v\u2080cos\u03b8\u00b7t &nbsp; y(t) = v\u2080sin\u03b8\u00b7t \u2212 \u00bdg\u00b7t\u00b2<br>
+      v\u2080\u2093 = ${r2(par.v0x)} m/s &nbsp;&nbsp; v\u2080\u1D67 = ${r2(par.v0y)} m/s`;
+  } else {
+    html = `<span>Sabit \u0130vmeli Hareket:</span><br>
+      x(t) = v\u2080\u2093t + \u00bdaxt\u00b2 &nbsp; y(t) = v\u2080\u1D67t + \u00bdayt\u00b2<br>
+      v\u2093(t) = v\u2080\u2093 + axt &nbsp;&nbsp; v\u1D67(t) = v\u2080\u1D67 + ayt`;
+  }
+  fh.innerHTML = html;
+}
+
+function togglePanel() {
+  const p = document.getElementById('panel');
+  p.classList.toggle('collapsed');
+  document.querySelector('#panel-toggle .arr').textContent =
+    p.classList.contains('collapsed') ? '\u25b2' : '\u25bc';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  setMode('projectile');
+  refreshInfo();
+});
+</script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#fff;touch-action:none}
+.a-enter-vr,.a-enter-vr-button{display:none!important}
+canvas{display:block}
+
+/* ── Hint ── */
+#hint{
+  position:fixed;top:14px;left:50%;transform:translateX(-50%);
+  background:rgba(0,0,0,.78);color:#fff;padding:7px 16px;
+  border-radius:20px;font-size:13px;z-index:200;pointer-events:none;
+  border:1px solid rgba(255,255,255,.18);display:flex;align-items:center;gap:8px;
+  white-space:nowrap;
+}
+#hint .dot{width:8px;height:8px;border-radius:50%;background:#f44;animation:blink 1s infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.15}}
+#hint.found{background:rgba(10,40,10,.85);border-color:rgba(80,255,100,.3)}
+#hint.found .dot{background:#4f4}
+
+/* ── Marker button ── */
+#marker-btn{
+  position:fixed;top:14px;right:14px;
+  background:rgba(8,14,30,.88);border:1px solid rgba(80,120,255,.45);
+  color:#99aaff;padding:6px 13px;border-radius:8px;font-size:12px;
+  cursor:pointer;z-index:200;text-decoration:none;display:block;
+}
+
+/* ── Panel ── */
+#panel{
+  position:fixed;bottom:0;left:0;right:0;
+  background:rgba(7,11,24,.95);
+  border-top:1.5px solid rgba(80,120,255,.3);
+  backdrop-filter:blur(16px);z-index:100;
+  transition:transform .28s ease;
+}
+#panel.collapsed{transform:translateY(calc(100% - 40px))}
+#panel-toggle{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:9px 16px;cursor:pointer;user-select:none;
+  border-bottom:1px solid rgba(255,255,255,.07);
+}
+#panel-toggle .ttl{font-size:12px;font-weight:700;letter-spacing:.8px;color:#7a99ff;text-transform:uppercase}
+#panel-toggle .arr{font-size:15px;transition:transform .28s}
+#panel.collapsed .arr{transform:rotate(180deg)}
+#panel-body{padding:11px 13px 14px;max-height:48vh;overflow-y:auto;overflow-x:hidden}
+
+/* ── rows & layout ── */
+.row{display:flex;gap:7px;margin-bottom:9px;align-items:center;flex-wrap:wrap}
+.rlbl{font-size:11px;color:#8899bb;text-transform:uppercase;letter-spacing:.4px;min-width:26px}
+.divider{height:1px;background:rgba(255,255,255,.07);margin:9px 0}
+
+/* ── buttons ── */
+.btn-g{display:flex;gap:4px;flex-wrap:wrap}
+.btn{
+  padding:5px 11px;border:1px solid rgba(255,255,255,.14);
+  background:rgba(255,255,255,.055);color:#aab;border-radius:6px;
+  font-size:12px;cursor:pointer;transition:all .14s;white-space:nowrap;
+}
+.btn:hover{background:rgba(255,255,255,.11)}
+.btn.ab{background:rgba(50,130,255,.28);border-color:#4488ff;color:#88bbff}
+.btn.ag{background:rgba(40,200,100,.22);border-color:#44cc77;color:#66ee99}
+
+/* ── sliders grid ── */
+.vgrid{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:9px}
+.vbox{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 10px;border:1px solid rgba(255,255,255,.07)}
+.vbox.vc{border-color:rgba(50,140,255,.28)}
+.vbox.vp{border-color:rgba(255,200,50,.28)}
+.vtitle{font-size:12px;font-weight:700;margin-bottom:7px}
+.vc .vtitle{color:#5599ff}
+.vp .vtitle{color:#ffcc44}
+
+.srow{display:flex;align-items:center;gap:5px;margin-bottom:5px}
+.slbl{font-size:11px;color:#99aabb;width:28px;flex-shrink:0;font-style:italic}
+input[type=range]{
+  flex:1;-webkit-appearance:none;height:4px;border-radius:2px;
+  background:rgba(255,255,255,.14);outline:none;min-width:0;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;cursor:pointer;
+  border:2px solid rgba(255,255,255,.25);
+}
+.vc input[type=range]::-webkit-slider-thumb{background:#4488ff}
+.vp input[type=range]::-webkit-slider-thumb{background:#ffcc22}
+.sval{font-size:11px;color:#ccddee;width:46px;text-align:right;font-family:monospace;flex-shrink:0}
+
+/* ── time row ── */
+.tbox{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 10px;
+  border:1px solid rgba(100,255,150,.18);margin-bottom:9px}
+.tbox .vtitle{color:#66ee99}
+.tbox input[type=range]::-webkit-slider-thumb{background:#44cc77}
+
+/* ── info ── */
+#info{background:rgba(255,255,255,.038);border-radius:8px;padding:9px 11px;margin-top:2px}
+.irow{display:flex;gap:7px;margin-bottom:3px;align-items:baseline;flex-wrap:wrap}
+.ilbl{font-size:11px;color:#8899bb;min-width:72px;flex-shrink:0}
+.ival{font-size:11.5px;color:#cce;font-family:monospace}
+.ival.bl{color:#88bbff}.ival.or{color:#ffaa77}.ival.gr{color:#66ffaa}.ival.yw{color:#ffdd66}
+
+/* ── formula ── */
+#formula-hint{
+  margin-top:7px;padding:7px 10px;background:rgba(255,255,255,.03);
+  border-radius:6px;font-size:11px;color:#8899bb;line-height:1.7;
+}
+#formula-hint span{color:#aabbdd}
+</style>
+</head>
+<body>
+
+<div id="hint"><div class="dot"></div><span id="hint-txt">Kamerayı Hiro marker'a yöneltin</span></div>
+<a id="marker-btn" href="marker.html" target="_blank">&#x1F4C4; Hiro Marker</a>
+
+<!-- AR Scene -->
+<a-scene
+  embedded
+  arjs="sourceType:webcam; debugUIEnabled:false; patternRatio:0.5;"
+  renderer="logarithmicDepthBuffer:true; antialias:true;"
+  vr-mode-ui="enabled:false"
+  loading-screen="dotsColor:#5599ff; backgroundColor:#07090f">
+
+  <a-marker preset="hiro" id="main-marker">
+    <a-entity id="motion-root" motion-display></a-entity>
+  </a-marker>
+  <a-entity camera></a-entity>
+</a-scene>
+
+<!-- UI Panel -->
+<div id="panel">
+  <div id="panel-toggle" onclick="togglePanel()">
+    <span class="ttl">&#x25B6; AR Hareket Sim&uuml;lat&ouml;r&uuml;</span>
+    <span class="arr">&#x25BC;</span>
+  </div>
+  <div id="panel-body">
+
+    <!-- Mode selector -->
+    <div class="row">
+      <span class="rlbl">Mod</span>
+      <div class="btn-g">
+        <button class="btn" id="btn-accel"      onclick="setMode('accel')">Sabit &#x0130;vmeli</button>
+        <button class="btn ab" id="btn-projectile" onclick="setMode('projectile')">E&#x011F;ik At&#x131;&#x15F;</button>
+      </div>
+      <span style="flex:1"></span>
+      <button class="btn ag" id="btn-anim" onclick="toggleAnim()">&#x25B6; Oynat</button>
+    </div>
+
+    <div class="divider"></div>
+
+    <!-- Sabit ivmeli controls -->
+    <div id="panel-accel" style="display:none">
+      <div class="vgrid">
+        <div class="vbox vc">
+          <div class="vtitle">Ba&#x15F;lang&#x131;&#x00E7; H&#x131;z&#x131;</div>
+          <div class="srow"><span class="slbl">v&#x2080;&#x2093;</span><input type="range" min="-8" max="8" step="0.1" value="2" oninput="onSlider('v0x',this.value)"><span class="sval" id="val-v0x">2.0</span></div>
+          <div class="srow"><span class="slbl">v&#x2080;&#x1D67;</span><input type="range" min="-8" max="8" step="0.1" value="4" oninput="onSlider('v0y',this.value)"><span class="sval" id="val-v0y">4.0</span></div>
+        </div>
+        <div class="vbox vp">
+          <div class="vtitle">&#x0130;vme</div>
+          <div class="srow"><span class="slbl">a&#x2093;</span><input type="range" min="-10" max="10" step="0.1" value="0" oninput="onSlider('ax',this.value)"><span class="sval" id="val-ax">0.0</span></div>
+          <div class="srow"><span class="slbl">a&#x1D67;</span><input type="range" min="-10" max="10" step="0.1" value="-5" oninput="onSlider('ay',this.value)"><span class="sval" id="val-ay">-5.0</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Eğik atış controls -->
+    <div id="panel-proj">
+      <div class="vgrid">
+        <div class="vbox vc">
+          <div class="vtitle">F&#x131;rlatma</div>
+          <div class="srow"><span class="slbl">v&#x2080;</span><input type="range" min="1" max="10" step="0.1" value="5" oninput="onSlider('v0',this.value)"><span class="sval" id="val-v0">5.0</span></div>
+          <div class="srow"><span class="slbl">&#x03B8;</span><input type="range" min="5" max="85" step="1" value="45" oninput="onSlider('theta',this.value)"><span class="sval" id="val-theta">45&deg;</span></div>
+        </div>
+        <div class="vbox vp">
+          <div class="vtitle">Yer&#xE7;ekimi</div>
+          <div class="srow"><span class="slbl">g</span><input type="range" min="1" max="20" step="0.1" value="9.8" oninput="onSlider('g',this.value)"><span class="sval" id="val-g">9.8</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Time slider -->
+    <div class="tbox">
+      <div class="vtitle">Zaman / Time</div>
+      <div class="srow">
+        <span class="slbl">t</span>
+        <input type="range" id="sl-t" min="0" max="2" step="0.02" value="0" oninput="onSlider('t',this.value)">
+        <span class="sval" id="val-t">0.00 s</span>
+      </div>
+    </div>
+
+    <!-- Info -->
+    <div id="info">
+      <div class="irow"><span class="ilbl">r&#x20D7;(t) =</span><span class="ival bl" id="info-r"></span></div>
+      <div class="irow"><span class="ilbl">v&#x20D7;(t) =</span><span class="ival or" id="info-v"></span></div>
+      <div class="irow"><span class="ilbl">|v&#x20D7;(t)| =</span><span class="ival or" id="info-vmag"></span></div>
+      <div id="info-proj-wrap">
+        <div class="irow"><span class="ilbl">v&#x2080;&#x2093; =</span><span class="ival yw" id="info-v0x"></span><span style="width:10px"></span><span class="ilbl">v&#x2080;&#x1D67; =</span><span class="ival yw" id="info-v0y"></span></div>
+        <div class="irow"><span class="ilbl">T (u&#x15F;u&#x15F; s.) =</span><span class="ival gr" id="info-tf"></span><span style="width:10px"></span><span class="ilbl">H&#x2098;&#x2090;&#x2093; =</span><span class="ival gr" id="info-hmax"></span></div>
+        <div class="irow"><span class="ilbl">Menzil R =</span><span class="ival gr" id="info-range"></span></div>
+      </div>
+    </div>
+
+    <!-- Formula hint -->
+    <div id="formula-hint"></div>
+
+  </div><!-- /panel-body -->
+</div><!-- /panel -->
+
+</body>
+</html>
